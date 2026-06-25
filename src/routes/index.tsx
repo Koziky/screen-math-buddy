@@ -1,29 +1,510 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { Card } from "@/components/ui/card";
+import { Slider } from "@/components/ui/slider";
+import { Badge } from "@/components/ui/badge";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Monitor,
+  MonitorOff,
+  Volume2,
+  VolumeX,
+  Crop,
+  Upload,
+  Sparkles,
+  Loader2,
+  Trash2,
+} from "lucide-react";
+import { toast, Toaster } from "sonner";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Your App" },
-      { name: "description", content: "Replace this with a one-sentence description of your app." },
-      { property: "og:title", content: "Your App" },
-      { property: "og:description", content: "Replace this with a one-sentence description of your app." },
+      { title: "MathWatch — AI Math Solver That Watches Your Screen" },
+      {
+        name: "description",
+        content:
+          "Share your screen and let AI automatically detect and solve math problems from 1st grade to college, with voice answers, snippet tool, and image upload.",
+      },
+      { property: "og:title", content: "MathWatch — AI Math Solver" },
+      {
+        property: "og:description",
+        content: "Real-time AI math solver that watches your screen and reads answers aloud.",
+      },
     ],
   }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
+type Solution = {
+  id: string;
+  problem: string;
+  answer: string;
+  steps: string;
+  source: "auto" | "snippet" | "upload";
+  at: number;
+};
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result as string);
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+function speak(text: string, enabled: boolean) {
+  if (!enabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 1;
+  u.pitch = 1;
+  window.speechSynthesis.speak(u);
+}
+
 function Index() {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const inFlightRef = useRef(false);
+  const lastAnsweredRef = useRef<string>("");
+
+  const [sharing, setSharing] = useState(false);
+  const [voiceOn, setVoiceOn] = useState(true);
+  const [autoScan, setAutoScan] = useState(true);
+  const [scanInterval, setScanInterval] = useState(4);
+  const [solving, setSolving] = useState(false);
+  const [solutions, setSolutions] = useState<Solution[]>([]);
+  const [snippetMode, setSnippetMode] = useState(false);
+  const [snippetRect, setSnippetRect] = useState<null | {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }>(null);
+  const [snippetStart, setSnippetStart] = useState<null | { x: number; y: number }>(null);
+
+  // capture frame from video
+  const captureFrameDataUrl = useCallback(
+    async (crop?: { x: number; y: number; w: number; h: number }, displayRect?: DOMRect) => {
+      const video = videoRef.current;
+      if (!video || !video.videoWidth) return null;
+      const canvas = captureCanvasRef.current ?? document.createElement("canvas");
+      captureCanvasRef.current = canvas;
+
+      let sx = 0,
+        sy = 0,
+        sw = video.videoWidth,
+        sh = video.videoHeight;
+
+      if (crop && displayRect) {
+        const scaleX = video.videoWidth / displayRect.width;
+        const scaleY = video.videoHeight / displayRect.height;
+        sx = Math.max(0, crop.x * scaleX);
+        sy = Math.max(0, crop.y * scaleY);
+        sw = Math.min(video.videoWidth - sx, crop.w * scaleX);
+        sh = Math.min(video.videoHeight - sy, crop.h * scaleY);
+      }
+
+      // Downscale to keep payload small
+      const maxW = 1280;
+      const scale = sw > maxW ? maxW / sw : 1;
+      canvas.width = Math.round(sw * scale);
+      canvas.height = Math.round(sh * scale);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", 0.75);
+    },
+    [],
+  );
+
+  const solveImage = useCallback(
+    async (dataUrl: string, source: Solution["source"]) => {
+      setSolving(true);
+      try {
+        const res = await fetch("/api/solve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            imageDataUrl: dataUrl,
+            lastAnswered: source === "auto" ? lastAnsweredRef.current : undefined,
+          }),
+        });
+        if (!res.ok) {
+          const t = await res.text();
+          if (res.status === 429) toast.error("Rate limited — slow down scans.");
+          else if (res.status === 402) toast.error("AI credits exhausted. Add credits in workspace billing.");
+          else toast.error("Solve failed: " + t.slice(0, 120));
+          return;
+        }
+        const data = await res.json();
+        if (data.status === "none") {
+          if (source !== "auto") toast.info("No math problem detected.");
+          return;
+        }
+        if (data.status === "same") return;
+        const sol: Solution = {
+          id: crypto.randomUUID(),
+          problem: data.problem,
+          answer: data.answer,
+          steps: data.steps,
+          source,
+          at: Date.now(),
+        };
+        lastAnsweredRef.current = sol.problem;
+        setSolutions((prev) => [sol, ...prev].slice(0, 50));
+        speak(`Answer: ${sol.answer}`, voiceOn);
+      } catch (e) {
+        toast.error("Network error");
+      } finally {
+        setSolving(false);
+      }
+    },
+    [voiceOn],
+  );
+
+  const tick = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      const url = await captureFrameDataUrl();
+      if (url) await solveImage(url, "auto");
+    } finally {
+      inFlightRef.current = false;
+    }
+  }, [captureFrameDataUrl, solveImage]);
+
+  // manage auto-scan loop
+  useEffect(() => {
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+    if (sharing && autoScan) {
+      intervalRef.current = setInterval(tick, scanInterval * 1000);
+    }
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+    };
+  }, [sharing, autoScan, scanInterval, tick]);
+
+  const startShare = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 5 },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+      stream.getVideoTracks()[0].addEventListener("ended", stopShare);
+      setSharing(true);
+      toast.success("Screen sharing started");
+    } catch {
+      toast.error("Screen share cancelled");
+    }
+  };
+
+  const stopShare = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setSharing(false);
+    window.speechSynthesis?.cancel();
+  }, []);
+
+  useEffect(() => () => stopShare(), [stopShare]);
+
+  // Snippet drawing handlers
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const onSnipDown = (e: React.PointerEvent) => {
+    if (!snippetMode) return;
+    const rect = overlayRef.current!.getBoundingClientRect();
+    setSnippetStart({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+    setSnippetRect({ x: e.clientX - rect.left, y: e.clientY - rect.top, w: 0, h: 0 });
+  };
+  const onSnipMove = (e: React.PointerEvent) => {
+    if (!snippetMode || !snippetStart) return;
+    const rect = overlayRef.current!.getBoundingClientRect();
+    const x2 = e.clientX - rect.left;
+    const y2 = e.clientY - rect.top;
+    setSnippetRect({
+      x: Math.min(snippetStart.x, x2),
+      y: Math.min(snippetStart.y, y2),
+      w: Math.abs(x2 - snippetStart.x),
+      h: Math.abs(y2 - snippetStart.y),
+    });
+  };
+  const onSnipUp = async () => {
+    if (!snippetMode || !snippetRect || !overlayRef.current) return;
+    const rect = overlayRef.current.getBoundingClientRect();
+    const r = snippetRect;
+    setSnippetMode(false);
+    setSnippetStart(null);
+    setSnippetRect(null);
+    if (r.w < 10 || r.h < 10) return;
+    const url = await captureFrameDataUrl(r, rect);
+    if (url) await solveImage(url, "snippet");
+  };
+
+  const onUpload = async (file: File) => {
+    const url = await blobToDataUrl(file);
+    await solveImage(url, "upload");
+  };
+
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
+    <div className="min-h-screen bg-background text-foreground">
+      <Toaster richColors position="top-center" />
+
+      <header className="border-b border-border/60 bg-card/40 backdrop-blur sticky top-0 z-20">
+        <div className="container mx-auto px-4 py-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="size-9 rounded-lg bg-primary text-primary-foreground grid place-items-center">
+              <Sparkles className="size-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-semibold leading-tight">MathWatch</h1>
+              <p className="text-xs text-muted-foreground">AI watches & solves math on your screen</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2">
+              {voiceOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+              <Label htmlFor="voice" className="text-sm">Voice</Label>
+              <Switch
+                id="voice"
+                checked={voiceOn}
+                onCheckedChange={(v) => {
+                  setVoiceOn(v);
+                  if (!v) window.speechSynthesis?.cancel();
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="container mx-auto px-4 py-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Left: screen + controls */}
+        <section className="lg:col-span-2 space-y-4">
+          <Card className="p-4 space-y-4">
+            <div className="flex flex-wrap items-center gap-2 justify-between">
+              <div className="flex items-center gap-2">
+                <Badge variant={sharing ? "default" : "secondary"} className="gap-1.5">
+                  <span
+                    className={`size-2 rounded-full ${sharing ? "bg-green-500 animate-pulse" : "bg-muted-foreground"}`}
+                  />
+                  {sharing ? "Watching" : "Idle"}
+                </Badge>
+                {solving && (
+                  <Badge variant="outline" className="gap-1.5">
+                    <Loader2 className="size-3 animate-spin" /> Solving
+                  </Badge>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {!sharing ? (
+                  <Button onClick={startShare} className="gap-2">
+                    <Monitor className="size-4" /> Start screen share
+                  </Button>
+                ) : (
+                  <Button onClick={stopShare} variant="destructive" className="gap-2">
+                    <MonitorOff className="size-4" /> Stop
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div
+              ref={overlayRef}
+              onPointerDown={onSnipDown}
+              onPointerMove={onSnipMove}
+              onPointerUp={onSnipUp}
+              className={`relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-black/80 ${
+                snippetMode ? "cursor-crosshair" : ""
+              }`}
+            >
+              <video
+                ref={videoRef}
+                muted
+                playsInline
+                className="w-full h-full object-contain"
+              />
+              {!sharing && (
+                <div className="absolute inset-0 grid place-items-center text-muted-foreground text-sm">
+                  <div className="text-center space-y-2 px-6">
+                    <Monitor className="size-10 mx-auto opacity-50" />
+                    <p>Click "Start screen share" to begin. The AI will scan automatically.</p>
+                  </div>
+                </div>
+              )}
+              {snippetRect && (
+                <div
+                  className="absolute border-2 border-primary bg-primary/10 pointer-events-none"
+                  style={{
+                    left: snippetRect.x,
+                    top: snippetRect.y,
+                    width: snippetRect.w,
+                    height: snippetRect.h,
+                  }}
+                />
+              )}
+              {snippetMode && (
+                <div className="absolute top-2 left-1/2 -translate-x-1/2 bg-primary text-primary-foreground text-xs px-3 py-1 rounded-full">
+                  Drag to select a math problem
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2 items-center">
+              <Button
+                variant="outline"
+                disabled={!sharing}
+                onClick={() => setSnippetMode((s) => !s)}
+                className="gap-2"
+              >
+                <Crop className="size-4" />
+                {snippetMode ? "Cancel snippet" : "Snippet"}
+              </Button>
+
+              <Button variant="outline" className="gap-2" asChild>
+                <label>
+                  <Upload className="size-4" />
+                  Upload image
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) onUpload(f);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              </Button>
+
+              <Button
+                variant="outline"
+                disabled={!sharing || solving}
+                onClick={tick}
+                className="gap-2"
+              >
+                <Sparkles className="size-4" /> Scan now
+              </Button>
+
+              <div className="ml-auto flex items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="auto" className="text-sm">Auto-scan</Label>
+                  <Switch id="auto" checked={autoScan} onCheckedChange={setAutoScan} />
+                </div>
+                <div className="flex items-center gap-2 min-w-[180px]">
+                  <Label className="text-sm whitespace-nowrap">Every {scanInterval}s</Label>
+                  <Slider
+                    value={[scanInterval]}
+                    onValueChange={(v) => setScanInterval(v[0])}
+                    min={2}
+                    max={15}
+                    step={1}
+                    className="w-28"
+                  />
+                </div>
+              </div>
+            </div>
+          </Card>
+
+          {solutions[0] && (
+            <Card className="p-5 border-primary/40 bg-primary/5">
+              <div className="flex items-start justify-between gap-3 mb-2">
+                <Badge variant="default">Latest answer</Badge>
+                <span className="text-xs text-muted-foreground capitalize">{solutions[0].source}</span>
+              </div>
+              <p className="text-sm text-muted-foreground mb-1">Problem</p>
+              <p className="font-mono text-sm mb-3 whitespace-pre-wrap">{solutions[0].problem}</p>
+              <p className="text-sm text-muted-foreground mb-1">Answer</p>
+              <p className="text-3xl font-bold text-primary mb-3 break-words">{solutions[0].answer}</p>
+              {solutions[0].steps && (
+                <>
+                  <p className="text-sm text-muted-foreground mb-1">Steps</p>
+                  <p className="text-sm whitespace-pre-wrap leading-relaxed">{solutions[0].steps}</p>
+                </>
+              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="mt-3 gap-2"
+                onClick={() => speak(`The answer is ${solutions[0].answer}. ${solutions[0].steps}`, true)}
+              >
+                <Volume2 className="size-4" /> Read aloud
+              </Button>
+            </Card>
+          )}
+        </section>
+
+        {/* Right: history */}
+        <aside className="space-y-3">
+          <Card className="p-4">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold">History</h2>
+              {solutions.length > 0 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSolutions([])}
+                  className="gap-1.5 text-muted-foreground"
+                >
+                  <Trash2 className="size-3.5" /> Clear
+                </Button>
+              )}
+            </div>
+            <ScrollArea className="h-[600px] pr-3">
+              {solutions.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-8 text-center">
+                  Solved problems will appear here.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {solutions.map((s) => (
+                    <li
+                      key={s.id}
+                      className="rounded-lg border border-border p-3 hover:bg-accent/40 transition-colors"
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <Badge variant="outline" className="text-[10px] capitalize">
+                          {s.source}
+                        </Badge>
+                        <span className="text-[10px] text-muted-foreground">
+                          {new Date(s.at).toLocaleTimeString()}
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono text-muted-foreground line-clamp-2 mb-1">
+                        {s.problem}
+                      </p>
+                      <p className="font-semibold text-primary break-words">{s.answer}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </ScrollArea>
+          </Card>
+
+          <Card className="p-4 text-xs text-muted-foreground space-y-1.5">
+            <p className="font-medium text-foreground">Tips</p>
+            <p>• Auto-scan checks your screen on a timer; repeats are skipped.</p>
+            <p>• Use Snippet for messy screens with multiple problems.</p>
+            <p>• Upload a photo of homework to solve offline problems.</p>
+            <p>• Toggle Voice off for silent mode.</p>
+          </Card>
+        </aside>
+      </main>
     </div>
   );
 }
