@@ -73,11 +73,14 @@ function Index() {
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const inFlightRef = useRef(false);
   const lastAnsweredRef = useRef<string>("");
+  const lastFrameHashRef = useRef<string>("");
+  const backoffUntilRef = useRef<number>(0);
+  const backoffStepRef = useRef<number>(0);
 
   const [sharing, setSharing] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
   const [autoScan, setAutoScan] = useState(true);
-  const [scanInterval, setScanInterval] = useState(4);
+  const [scanInterval, setScanInterval] = useState(8);
   const [solving, setSolving] = useState(false);
   const [solutions, setSolutions] = useState<Solution[]>([]);
   const [snippetMode, setSnippetMode] = useState(false);
@@ -138,11 +141,23 @@ function Index() {
         });
         if (!res.ok) {
           const t = await res.text();
-          if (res.status === 429) toast.error("Rate limited — slow down scans.");
-          else if (res.status === 402) toast.error("AI credits exhausted. Add credits in workspace billing.");
-          else toast.error("Solve failed: " + t.slice(0, 120));
+          if (res.status === 429) {
+            // Exponential backoff: 15s, 30s, 60s, capped at 120s
+            backoffStepRef.current = Math.min(backoffStepRef.current + 1, 4);
+            const wait = Math.min(15 * 2 ** (backoffStepRef.current - 1), 120);
+            backoffUntilRef.current = Date.now() + wait * 1000;
+            if (source !== "auto")
+              toast.warning(`AI is busy — pausing scans for ${wait}s.`);
+          } else if (res.status === 402) {
+            toast.error("AI credits exhausted. Add credits in workspace billing.");
+          } else {
+            toast.error("Solve failed: " + t.slice(0, 120));
+          }
           return;
         }
+        // success → reset backoff
+        backoffStepRef.current = 0;
+        backoffUntilRef.current = 0;
         const data = await res.json();
         if (data.status === "none") {
           if (source !== "auto") toast.info("No math problem detected.");
@@ -169,16 +184,42 @@ function Index() {
     [voiceOn],
   );
 
+  // Cheap perceptual hash of a frame to skip scans when nothing changed.
+  const hashFrame = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) return "";
+    const c = document.createElement("canvas");
+    c.width = 32;
+    c.height = 18;
+    const ctx = c.getContext("2d");
+    if (!ctx) return "";
+    ctx.drawImage(video, 0, 0, 32, 18);
+    const d = ctx.getImageData(0, 0, 32, 18).data;
+    let h = 0;
+    for (let i = 0; i < d.length; i += 16) {
+      h = ((h << 5) - h + d[i] + d[i + 1] + d[i + 2]) | 0;
+    }
+    return String(h);
+  }, []);
+
   const tick = useCallback(async () => {
     if (inFlightRef.current) return;
+    // Respect backoff window from 429 responses
+    if (Date.now() < backoffUntilRef.current) return;
+    // Skip if frame is identical to the last scanned one
+    const h = hashFrame();
+    if (h && h === lastFrameHashRef.current) return;
     inFlightRef.current = true;
     try {
       const url = await captureFrameDataUrl();
-      if (url) await solveImage(url, "auto");
+      if (url) {
+        lastFrameHashRef.current = h;
+        await solveImage(url, "auto");
+      }
     } finally {
       inFlightRef.current = false;
     }
-  }, [captureFrameDataUrl, solveImage]);
+  }, [captureFrameDataUrl, solveImage, hashFrame]);
 
   // manage auto-scan loop
   useEffect(() => {
@@ -411,8 +452,8 @@ function Index() {
                   <Slider
                     value={[scanInterval]}
                     onValueChange={(v) => setScanInterval(v[0])}
-                    min={2}
-                    max={15}
+                    min={4}
+                    max={30}
                     step={1}
                     className="w-28"
                   />
