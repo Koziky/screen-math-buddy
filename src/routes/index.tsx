@@ -452,8 +452,8 @@ function Index() {
                   <Slider
                     value={[scanInterval]}
                     onValueChange={(v) => setScanInterval(v[0])}
-                    min={2}
-                    max={15}
+                    min={4}
+                    max={30}
                     step={1}
                     className="w-28"
                   />
