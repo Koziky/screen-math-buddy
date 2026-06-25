@@ -73,11 +73,14 @@ function Index() {
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const inFlightRef = useRef(false);
   const lastAnsweredRef = useRef<string>("");
+  const lastFrameHashRef = useRef<string>("");
+  const backoffUntilRef = useRef<number>(0);
+  const backoffStepRef = useRef<number>(0);
 
   const [sharing, setSharing] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
   const [autoScan, setAutoScan] = useState(true);
-  const [scanInterval, setScanInterval] = useState(4);
+  const [scanInterval, setScanInterval] = useState(8);
   const [solving, setSolving] = useState(false);
   const [solutions, setSolutions] = useState<Solution[]>([]);
   const [snippetMode, setSnippetMode] = useState(false);
