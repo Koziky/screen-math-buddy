@@ -7,6 +7,8 @@ import { Card } from "@/components/ui/card";
 import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Input } from "@/components/ui/input";
 import {
   Monitor,
   MonitorOff,
@@ -17,8 +19,12 @@ import {
   Sparkles,
   Loader2,
   Trash2,
+  Send,
+  MessageCircle,
 } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport, type UIMessage } from "ai";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -57,13 +63,46 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+function pickHumanVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+  const prefs: RegExp[] = [
+    /Google US English/i,
+    /Microsoft.*(Aria|Jenny|Guy|Davis|Sonia).*Neural/i,
+    /Microsoft.*(Aria|Jenny|Guy|Natural|Neural)/i,
+    /Samantha/i,
+    /Karen/i,
+    /Daniel/i,
+    /Google UK English (Female|Male)/i,
+    /en[-_]US.*(Natural|Neural)/i,
+  ];
+  for (const p of prefs) {
+    const v = voices.find((v) => p.test(v.name));
+    if (v) return v;
+  }
+  return voices.find((v) => v.lang?.toLowerCase().startsWith("en")) ?? voices[0];
+}
+
 function speak(text: string, enabled: boolean) {
   if (!enabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-  window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1;
-  u.pitch = 1;
-  window.speechSynthesis.speak(u);
+  const synth = window.speechSynthesis;
+  synth.cancel();
+  // Split into sentences so prosody resets naturally between thoughts.
+  const chunks = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?])\s+/)
+    .filter(Boolean);
+  const voice = pickHumanVoice();
+  for (const chunk of chunks) {
+    const u = new SpeechSynthesisUtterance(chunk);
+    if (voice) u.voice = voice;
+    u.lang = voice?.lang ?? "en-US";
+    u.rate = 0.97;
+    u.pitch = 1.02;
+    u.volume = 1;
+    synth.speak(u);
+  }
 }
 
 function Index() {
@@ -76,6 +115,29 @@ function Index() {
   const lastFrameHashRef = useRef<string>("");
   const backoffUntilRef = useRef<number>(0);
   const backoffStepRef = useRef<number>(0);
+  const spokenChatRef = useRef<Set<string>>(new Set());
+
+  // Chat with the AI
+  const recentSolutionsRef = useRef<{ problem: string; answer: string }[]>([]);
+  const chatTransport = useRef(
+    new DefaultChatTransport({
+      api: "/api/chat",
+      prepareSendMessagesRequest: ({ messages, id }) => ({
+        body: { id, messages, recentSolutions: recentSolutionsRef.current },
+      }),
+    }),
+  ).current;
+  const {
+    messages: chatMessages,
+    sendMessage: sendChat,
+    status: chatStatus,
+    setMessages: setChatMessages,
+  } = useChat({
+    transport: chatTransport,
+    onError: (e) => toast.error(e.message || "Chat error"),
+  });
+  const [chatInput, setChatInput] = useState("");
+  const chatScrollRef = useRef<HTMLDivElement>(null);
 
   const [sharing, setSharing] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
@@ -220,6 +282,45 @@ function Index() {
       inFlightRef.current = false;
     }
   }, [captureFrameDataUrl, solveImage, hashFrame]);
+
+  // Keep ref in sync so the chat transport always sends the latest context
+  useEffect(() => {
+    recentSolutionsRef.current = solutions.slice(0, 5).map((s) => ({
+      problem: s.problem,
+      answer: s.answer,
+    }));
+  }, [solutions]);
+
+  // Speak finished assistant messages once
+  useEffect(() => {
+    if (!voiceOn || chatStatus !== "ready") return;
+    const last = chatMessages[chatMessages.length - 1];
+    if (!last || last.role !== "assistant") return;
+    if (spokenChatRef.current.has(last.id)) return;
+    const text = (last.parts as UIMessage["parts"])
+      .map((p) => (p.type === "text" ? p.text : ""))
+      .join(" ")
+      .trim();
+    if (text) {
+      spokenChatRef.current.add(last.id);
+      speak(text, true);
+    }
+  }, [chatMessages, chatStatus, voiceOn]);
+
+  // Auto-scroll chat
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chatMessages, chatStatus]);
+
+  const onChatSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const t = chatInput.trim();
+    if (!t || chatStatus === "submitted" || chatStatus === "streaming") return;
+    setChatInput("");
+    sendChat({ text: t });
+  };
+
 
   // manage auto-scan loop
   useEffect(() => {
@@ -490,59 +591,167 @@ function Index() {
           )}
         </section>
 
-        {/* Right: history */}
+        {/* Right: tabs (history + chat) */}
         <aside className="space-y-3">
-          <Card className="p-4">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold">History</h2>
-              {solutions.length > 0 && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setSolutions([])}
-                  className="gap-1.5 text-muted-foreground"
-                >
-                  <Trash2 className="size-3.5" /> Clear
-                </Button>
-              )}
-            </div>
-            <ScrollArea className="h-[600px] pr-3">
-              {solutions.length === 0 ? (
-                <p className="text-sm text-muted-foreground py-8 text-center">
-                  Solved problems will appear here.
-                </p>
-              ) : (
-                <ul className="space-y-2">
-                  {solutions.map((s) => (
-                    <li
-                      key={s.id}
-                      className="rounded-lg border border-border p-3 hover:bg-accent/40 transition-colors"
+          <Tabs defaultValue="history" className="w-full">
+            <TabsList className="grid grid-cols-2 w-full">
+              <TabsTrigger value="history" className="gap-1.5">
+                <Sparkles className="size-3.5" /> History
+              </TabsTrigger>
+              <TabsTrigger value="chat" className="gap-1.5">
+                <MessageCircle className="size-3.5" /> Chat
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="history">
+              <Card className="p-4">
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="font-semibold">Solved problems</h2>
+                  {solutions.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setSolutions([])}
+                      className="gap-1.5 text-muted-foreground"
                     >
-                      <div className="flex items-center justify-between mb-1">
-                        <Badge variant="outline" className="text-[10px] capitalize">
-                          {s.source}
-                        </Badge>
-                        <span className="text-[10px] text-muted-foreground">
-                          {new Date(s.at).toLocaleTimeString()}
-                        </span>
+                      <Trash2 className="size-3.5" /> Clear
+                    </Button>
+                  )}
+                </div>
+                <ScrollArea className="h-[560px] pr-3">
+                  {solutions.length === 0 ? (
+                    <p className="text-sm text-muted-foreground py-8 text-center">
+                      Solved problems will appear here.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {solutions.map((s) => (
+                        <li
+                          key={s.id}
+                          className="rounded-lg border border-border p-3 hover:bg-accent/40 transition-colors"
+                        >
+                          <div className="flex items-center justify-between mb-1">
+                            <Badge variant="outline" className="text-[10px] capitalize">
+                              {s.source}
+                            </Badge>
+                            <span className="text-[10px] text-muted-foreground">
+                              {new Date(s.at).toLocaleTimeString()}
+                            </span>
+                          </div>
+                          <p className="text-xs font-mono text-muted-foreground line-clamp-2 mb-1">
+                            {s.problem}
+                          </p>
+                          <p className="font-semibold text-primary break-words">{s.answer}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </ScrollArea>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="chat">
+              <Card className="p-0 overflow-hidden flex flex-col h-[620px]">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+                  <div>
+                    <h2 className="font-semibold leading-tight">Ask MathWatch</h2>
+                    <p className="text-xs text-muted-foreground">
+                      Chat about any problem — including the ones on your screen.
+                    </p>
+                  </div>
+                  {chatMessages.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setChatMessages([]);
+                        spokenChatRef.current.clear();
+                        window.speechSynthesis?.cancel();
+                      }}
+                      className="gap-1.5 text-muted-foreground"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  )}
+                </div>
+
+                <div ref={chatScrollRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+                  {chatMessages.length === 0 && (
+                    <div className="text-sm text-muted-foreground text-center py-10 space-y-2">
+                      <MessageCircle className="size-8 mx-auto opacity-50" />
+                      <p>Say hi or ask a math question.</p>
+                      <p className="text-xs">Try: "Explain the last problem you solved."</p>
+                    </div>
+                  )}
+                  {chatMessages.map((m) => {
+                    const text = (m.parts as UIMessage["parts"])
+                      .map((p) => (p.type === "text" ? p.text : ""))
+                      .join("");
+                    const isUser = m.role === "user";
+                    return (
+                      <div
+                        key={m.id}
+                        className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+                      >
+                        <div
+                          className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap leading-relaxed ${
+                            isUser
+                              ? "bg-primary text-primary-foreground rounded-br-sm"
+                              : "bg-muted text-foreground rounded-bl-sm"
+                          }`}
+                        >
+                          {text || (
+                            <span className="inline-flex items-center gap-1 opacity-70">
+                              <Loader2 className="size-3 animate-spin" /> thinking…
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <p className="text-xs font-mono text-muted-foreground line-clamp-2 mb-1">
-                        {s.problem}
-                      </p>
-                      <p className="font-semibold text-primary break-words">{s.answer}</p>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </ScrollArea>
-          </Card>
+                    );
+                  })}
+                  {(chatStatus === "submitted" || chatStatus === "streaming") &&
+                    chatMessages[chatMessages.length - 1]?.role === "user" && (
+                      <div className="flex justify-start">
+                        <div className="bg-muted rounded-2xl rounded-bl-sm px-3.5 py-2 text-sm inline-flex items-center gap-2 text-muted-foreground">
+                          <Loader2 className="size-3 animate-spin" /> thinking…
+                        </div>
+                      </div>
+                    )}
+                </div>
+
+                <form
+                  onSubmit={onChatSubmit}
+                  className="border-t border-border p-3 flex items-center gap-2"
+                >
+                  <Input
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="Ask anything…"
+                    autoFocus
+                    disabled={chatStatus === "submitted" || chatStatus === "streaming"}
+                  />
+                  <Button
+                    type="submit"
+                    size="icon"
+                    disabled={
+                      !chatInput.trim() ||
+                      chatStatus === "submitted" ||
+                      chatStatus === "streaming"
+                    }
+                  >
+                    <Send className="size-4" />
+                  </Button>
+                </form>
+              </Card>
+            </TabsContent>
+          </Tabs>
 
           <Card className="p-4 text-xs text-muted-foreground space-y-1.5">
             <p className="font-medium text-foreground">Tips</p>
             <p>• Auto-scan checks your screen on a timer; repeats are skipped.</p>
             <p>• Use Snippet for messy screens with multiple problems.</p>
-            <p>• Upload a photo of homework to solve offline problems.</p>
-            <p>• Toggle Voice off for silent mode.</p>
+            <p>• Ask the chat to explain steps or try a similar problem.</p>
+            <p>• Voice now uses a natural human-sounding voice when available.</p>
           </Card>
         </aside>
       </main>
