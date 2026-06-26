@@ -512,6 +512,11 @@ function Index() {
                     <Loader2 className="size-3 animate-spin" /> Solving
                   </Badge>
                 )}
+                {cooldownSec > 0 && (
+                  <Badge variant="destructive" className="gap-1.5">
+                    AI busy — retrying in {cooldownSec}s
+                  </Badge>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 {!sharing ? (
