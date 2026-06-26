@@ -80,16 +80,50 @@ function stopSpeaking() {
   ttsQueue = Promise.resolve();
 }
 
+// Fallback browser TTS — used when AI gateway TTS is rate-limited or fails.
+function speakBrowser(text: string) {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  const synth = window.speechSynthesis;
+  const voices = synth.getVoices();
+  const preferred =
+    voices.find((v) => /Google US English|Samantha|Natural|Neural/i.test(v.name)) ??
+    voices.find((v) => v.lang?.toLowerCase().startsWith("en")) ??
+    voices[0];
+  const u = new SpeechSynthesisUtterance(text);
+  if (preferred) u.voice = preferred;
+  u.lang = preferred?.lang ?? "en-US";
+  u.rate = 1;
+  u.pitch = 1.05;
+  synth.speak(u);
+}
+
+// Pause AI TTS for this many ms after a 429 to avoid hammering the gateway.
+let ttsBackoffUntil = 0;
+
 async function speakOne(text: string) {
+  if (Date.now() < ttsBackoffUntil) {
+    speakBrowser(text);
+    return;
+  }
   const ac = new AbortController();
   ttsAbort = ac;
-  const res = await fetch("/api/tts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, voice: "nova" }),
-    signal: ac.signal,
-  });
-  if (!res.ok) throw new Error(`tts ${res.status}`);
+  let res: Response;
+  try {
+    res = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, voice: "nova" }),
+      signal: ac.signal,
+    });
+  } catch {
+    speakBrowser(text);
+    return;
+  }
+  if (!res.ok) {
+    if (res.status === 429) ttsBackoffUntil = Date.now() + 60_000;
+    speakBrowser(text);
+    return;
+  }
   const blob = await res.blob();
   if (ac.signal.aborted) return;
   const url = URL.createObjectURL(blob);
@@ -102,9 +136,13 @@ async function speakOne(text: string) {
     };
     audio.onerror = () => {
       URL.revokeObjectURL(url);
+      speakBrowser(text);
       resolve();
     };
-    audio.play().catch(() => resolve());
+    audio.play().catch(() => {
+      speakBrowser(text);
+      resolve();
+    });
   });
 }
 
