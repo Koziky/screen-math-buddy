@@ -283,6 +283,45 @@ function Index() {
     }
   }, [captureFrameDataUrl, solveImage, hashFrame]);
 
+  // Keep ref in sync so the chat transport always sends the latest context
+  useEffect(() => {
+    recentSolutionsRef.current = solutions.slice(0, 5).map((s) => ({
+      problem: s.problem,
+      answer: s.answer,
+    }));
+  }, [solutions]);
+
+  // Speak finished assistant messages once
+  useEffect(() => {
+    if (!voiceOn || chatStatus !== "ready") return;
+    const last = chatMessages[chatMessages.length - 1];
+    if (!last || last.role !== "assistant") return;
+    if (spokenChatRef.current.has(last.id)) return;
+    const text = (last.parts as UIMessage["parts"])
+      .map((p) => (p.type === "text" ? p.text : ""))
+      .join(" ")
+      .trim();
+    if (text) {
+      spokenChatRef.current.add(last.id);
+      speak(text, true);
+    }
+  }, [chatMessages, chatStatus, voiceOn]);
+
+  // Auto-scroll chat
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chatMessages, chatStatus]);
+
+  const onChatSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const t = chatInput.trim();
+    if (!t || chatStatus === "submitted" || chatStatus === "streaming") return;
+    setChatInput("");
+    sendChat({ text: t });
+  };
+
+
   // manage auto-scan loop
   useEffect(() => {
     if (intervalRef.current) {
