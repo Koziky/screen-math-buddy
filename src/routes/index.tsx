@@ -63,46 +63,56 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function pickHumanVoice(): SpeechSynthesisVoice | null {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  if (!voices.length) return null;
-  const prefs: RegExp[] = [
-    /Google US English/i,
-    /Microsoft.*(Aria|Jenny|Guy|Davis|Sonia).*Neural/i,
-    /Microsoft.*(Aria|Jenny|Guy|Natural|Neural)/i,
-    /Samantha/i,
-    /Karen/i,
-    /Daniel/i,
-    /Google UK English (Female|Male)/i,
-    /en[-_]US.*(Natural|Neural)/i,
-  ];
-  for (const p of prefs) {
-    const v = voices.find((v) => p.test(v.name));
-    if (v) return v;
+// Shared audio element + queue so utterances play in order and can be cancelled.
+let ttsAudio: HTMLAudioElement | null = null;
+let ttsAbort: AbortController | null = null;
+let ttsQueue: Promise<void> = Promise.resolve();
+
+function stopSpeaking() {
+  ttsAbort?.abort();
+  ttsAbort = null;
+  if (ttsAudio) {
+    ttsAudio.pause();
+    if (ttsAudio.src.startsWith("blob:")) URL.revokeObjectURL(ttsAudio.src);
+    ttsAudio.src = "";
+    ttsAudio = null;
   }
-  return voices.find((v) => v.lang?.toLowerCase().startsWith("en")) ?? voices[0];
+  ttsQueue = Promise.resolve();
+}
+
+async function speakOne(text: string) {
+  const ac = new AbortController();
+  ttsAbort = ac;
+  const res = await fetch("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, voice: "nova" }),
+    signal: ac.signal,
+  });
+  if (!res.ok) throw new Error(`tts ${res.status}`);
+  const blob = await res.blob();
+  if (ac.signal.aborted) return;
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  ttsAudio = audio;
+  await new Promise<void>((resolve) => {
+    audio.onended = () => {
+      URL.revokeObjectURL(url);
+      resolve();
+    };
+    audio.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve();
+    };
+    audio.play().catch(() => resolve());
+  });
 }
 
 function speak(text: string, enabled: boolean) {
-  if (!enabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-  const synth = window.speechSynthesis;
-  synth.cancel();
-  // Split into sentences so prosody resets naturally between thoughts.
-  const chunks = text
-    .replace(/\s+/g, " ")
-    .split(/(?<=[.!?])\s+/)
-    .filter(Boolean);
-  const voice = pickHumanVoice();
-  for (const chunk of chunks) {
-    const u = new SpeechSynthesisUtterance(chunk);
-    if (voice) u.voice = voice;
-    u.lang = voice?.lang ?? "en-US";
-    u.rate = 0.97;
-    u.pitch = 1.02;
-    u.volume = 1;
-    synth.speak(u);
-  }
+  if (!enabled || typeof window === "undefined") return;
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return;
+  ttsQueue = ttsQueue.then(() => speakOne(clean).catch(() => {}));
 }
 
 function Index() {
@@ -360,7 +370,7 @@ function Index() {
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     setSharing(false);
-    window.speechSynthesis?.cancel();
+    stopSpeaking();
   }, []);
 
   useEffect(() => () => stopShare(), [stopShare]);
@@ -426,7 +436,7 @@ function Index() {
                 checked={voiceOn}
                 onCheckedChange={(v) => {
                   setVoiceOn(v);
-                  if (!v) window.speechSynthesis?.cancel();
+                  if (!v) stopSpeaking();
                 }}
               />
             </div>
@@ -666,7 +676,7 @@ function Index() {
                       onClick={() => {
                         setChatMessages([]);
                         spokenChatRef.current.clear();
-                        window.speechSynthesis?.cancel();
+                        stopSpeaking();
                       }}
                       className="gap-1.5 text-muted-foreground"
                     >
