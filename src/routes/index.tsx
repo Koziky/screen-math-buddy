@@ -201,6 +201,16 @@ function Index() {
     h: number;
   }>(null);
   const [snippetStart, setSnippetStart] = useState<null | { x: number; y: number }>(null);
+  const [cooldownSec, setCooldownSec] = useState(0);
+
+  // Tick a visible countdown while we're in backoff.
+  useEffect(() => {
+    const id = setInterval(() => {
+      const ms = backoffUntilRef.current - Date.now();
+      setCooldownSec(ms > 0 ? Math.ceil(ms / 1000) : 0);
+    }, 500);
+    return () => clearInterval(id);
+  }, []);
 
   // capture frame from video
   const captureFrameDataUrl = useCallback(
