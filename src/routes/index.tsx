@@ -370,7 +370,7 @@ function Index() {
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     setSharing(false);
-    window.speechSynthesis?.cancel();
+    stopSpeaking();
   }, []);
 
   useEffect(() => () => stopShare(), [stopShare]);
@@ -436,7 +436,7 @@ function Index() {
                 checked={voiceOn}
                 onCheckedChange={(v) => {
                   setVoiceOn(v);
-                  if (!v) window.speechSynthesis?.cancel();
+                  if (!v) stopSpeaking();
                 }}
               />
             </div>
@@ -676,7 +676,7 @@ function Index() {
                       onClick={() => {
                         setChatMessages([]);
                         spokenChatRef.current.clear();
-                        window.speechSynthesis?.cancel();
+                        stopSpeaking();
                       }}
                       className="gap-1.5 text-muted-foreground"
                     >
