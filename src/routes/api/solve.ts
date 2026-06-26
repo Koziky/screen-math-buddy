@@ -69,15 +69,20 @@ export const Route = createFileRoute("/api/solve")({
           return Response.json({ status: "solved", problem, answer, steps });
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : "Unknown error";
-          // Pass through upstream status codes (429 rate limit, 402 credits, etc.)
-          const anyErr = err as { statusCode?: number; status?: number; responseBody?: string };
-          const upstream = anyErr?.statusCode ?? anyErr?.status;
-          const status =
-            upstream === 429 || /rate.?limit|429/i.test(message)
-              ? 429
-              : upstream === 402 || /payment|402|credit/i.test(message)
-                ? 402
-                : 500;
+          const anyErr = err as {
+            statusCode?: number;
+            status?: number;
+            responseBody?: string;
+            cause?: { statusCode?: number; status?: number; message?: string };
+          };
+          const upstream =
+            anyErr?.statusCode ?? anyErr?.status ?? anyErr?.cause?.statusCode ?? anyErr?.cause?.status;
+          const combined = `${message} ${anyErr?.cause?.message ?? ""} ${anyErr?.responseBody ?? ""}`;
+          const isRate =
+            upstream === 429 || /rate.?limit|429|too\s*many\s*requests/i.test(combined);
+          const isCredits =
+            upstream === 402 || /payment|402|credit|insufficient/i.test(combined);
+          const status = isRate ? 429 : isCredits ? 402 : 500;
           return new Response(JSON.stringify({ error: message }), {
             status,
             headers: { "Content-Type": "application/json" },
