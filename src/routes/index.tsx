@@ -7,6 +7,8 @@ import { Card } from "@/components/ui/card";
 import { Slider } from "@/components/ui/slider";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Input } from "@/components/ui/input";
 import {
   Monitor,
   MonitorOff,
@@ -17,8 +19,12 @@ import {
   Sparkles,
   Loader2,
   Trash2,
+  Send,
+  MessageCircle,
 } from "lucide-react";
 import { toast, Toaster } from "sonner";
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport, type UIMessage } from "ai";
 
 export const Route = createFileRoute("/")({
   head: () => ({
