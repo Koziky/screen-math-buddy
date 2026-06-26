@@ -115,6 +115,29 @@ function Index() {
   const lastFrameHashRef = useRef<string>("");
   const backoffUntilRef = useRef<number>(0);
   const backoffStepRef = useRef<number>(0);
+  const spokenChatRef = useRef<Set<string>>(new Set());
+
+  // Chat with the AI
+  const recentSolutionsRef = useRef<{ problem: string; answer: string }[]>([]);
+  const chatTransport = useRef(
+    new DefaultChatTransport({
+      api: "/api/chat",
+      prepareSendMessagesRequest: ({ messages, id }) => ({
+        body: { id, messages, recentSolutions: recentSolutionsRef.current },
+      }),
+    }),
+  ).current;
+  const {
+    messages: chatMessages,
+    sendMessage: sendChat,
+    status: chatStatus,
+    setMessages: setChatMessages,
+  } = useChat({
+    transport: chatTransport,
+    onError: (e) => toast.error(e.message || "Chat error"),
+  });
+  const [chatInput, setChatInput] = useState("");
+  const chatScrollRef = useRef<HTMLDivElement>(null);
 
   const [sharing, setSharing] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
