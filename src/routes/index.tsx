@@ -57,13 +57,46 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+function pickHumanVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+  const prefs: RegExp[] = [
+    /Google US English/i,
+    /Microsoft.*(Aria|Jenny|Guy|Davis|Sonia).*Neural/i,
+    /Microsoft.*(Aria|Jenny|Guy|Natural|Neural)/i,
+    /Samantha/i,
+    /Karen/i,
+    /Daniel/i,
+    /Google UK English (Female|Male)/i,
+    /en[-_]US.*(Natural|Neural)/i,
+  ];
+  for (const p of prefs) {
+    const v = voices.find((v) => p.test(v.name));
+    if (v) return v;
+  }
+  return voices.find((v) => v.lang?.toLowerCase().startsWith("en")) ?? voices[0];
+}
+
 function speak(text: string, enabled: boolean) {
   if (!enabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-  window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1;
-  u.pitch = 1;
-  window.speechSynthesis.speak(u);
+  const synth = window.speechSynthesis;
+  synth.cancel();
+  // Split into sentences so prosody resets naturally between thoughts.
+  const chunks = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?])\s+/)
+    .filter(Boolean);
+  const voice = pickHumanVoice();
+  for (const chunk of chunks) {
+    const u = new SpeechSynthesisUtterance(chunk);
+    if (voice) u.voice = voice;
+    u.lang = voice?.lang ?? "en-US";
+    u.rate = 0.97;
+    u.pitch = 1.02;
+    u.volume = 1;
+    synth.speak(u);
+  }
 }
 
 function Index() {
