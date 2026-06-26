@@ -261,14 +261,17 @@ function Index() {
         });
         if (!res.ok) {
           const t = await res.text();
-          if (res.status === 429) {
-            // Exponential backoff: 15s, 30s, 60s, capped at 120s
+          const isRate =
+            res.status === 429 ||
+            /429|rate.?limit|too\s*many\s*requests/i.test(t);
+          const isCredits = res.status === 402 || /402|credit|payment/i.test(t);
+          if (isRate) {
             backoffStepRef.current = Math.min(backoffStepRef.current + 1, 4);
             const wait = Math.min(15 * 2 ** (backoffStepRef.current - 1), 120);
             backoffUntilRef.current = Date.now() + wait * 1000;
-            if (source !== "auto")
-              toast.warning(`AI is busy — pausing scans for ${wait}s.`);
-          } else if (res.status === 402) {
+            setCooldownSec(wait);
+            toast.warning(`AI is busy — retrying in ${wait}s`, { id: "rate-limit" });
+          } else if (isCredits) {
             toast.error("AI credits exhausted. Add credits in workspace billing.");
           } else {
             toast.error("Solve failed: " + t.slice(0, 120));
