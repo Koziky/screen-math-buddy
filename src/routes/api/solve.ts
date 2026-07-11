@@ -34,7 +34,7 @@ export const Route = createFileRoute("/api/solve")({
           if (!key) return new Response("Missing LOVABLE_API_KEY", { status: 500 });
 
           const gateway = createLovableAiGatewayProvider(key);
-          const model = gateway("google/gemini-2.5-flash");
+          const model = gateway("google/gemini-2.5-pro");
 
           const { text } = await generateText({
             model,
