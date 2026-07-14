@@ -614,16 +614,37 @@ function Index() {
                   <Label htmlFor="auto" className="text-sm">Auto-scan</Label>
                   <Switch id="auto" checked={autoScan} onCheckedChange={setAutoScan} />
                 </div>
-                <div className="flex items-center gap-2 min-w-[180px]">
-                  <Label className="text-sm whitespace-nowrap">Every {scanInterval}s</Label>
-                  <Slider
-                    value={[scanInterval]}
-                    onValueChange={(v) => setScanInterval(v[0])}
-                    min={4}
-                    max={30}
-                    step={1}
-                    className="w-28"
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Label className="text-sm whitespace-nowrap">
+                    Every {scanInterval >= 60
+                      ? `${Math.floor(scanInterval / 60)}m ${scanInterval % 60}s`
+                      : `${scanInterval}s`}
+                  </Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={600}
+                    value={scanInterval}
+                    onChange={(e) => {
+                      const v = Math.min(600, Math.max(1, Number(e.target.value) || 1));
+                      setScanInterval(v);
+                    }}
+                    className="w-20 text-sm"
                   />
+                  <div className="flex items-center gap-1">
+                    {[5, 15, 30, 60, 120, 300].map((sec) => (
+                      <Button
+                        key={sec}
+                        type="button"
+                        variant={scanInterval === sec ? "secondary" : "outline"}
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => setScanInterval(sec)}
+                      >
+                        {sec >= 60 ? `${sec / 60}m` : `${sec}s`}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
