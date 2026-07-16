@@ -66,6 +66,62 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
 let ttsAudio: HTMLAudioElement | null = null;
 let ttsAbort: AbortController | null = null;
 let ttsQueue: Promise<void> = Promise.resolve();
+let ttsVolume = 0.5; // 0..1, controlled by the old-Roblox volume buttons
+
+export function setTtsVolume(v: number) {
+  ttsVolume = Math.max(0, Math.min(1, v));
+  if (ttsAudio) ttsAudio.volume = ttsVolume;
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    // browser fallback: adjust any in-flight utterances next time speak is called
+  }
+}
+
+// Play a short "oof"-style sound effect (old Roblox style) at the current volume.
+// Synthesized with Web Audio so it works offline with no asset dependency.
+export function playOof(volume?: number) {
+  if (typeof window === "undefined") return;
+  const vol = volume ?? ttsVolume;
+  if (vol <= 0) return;
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+
+    // Body: quick descending sine — the "ooo" vowel
+    const osc = ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(360, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.22);
+    const oscGain = ctx.createGain();
+    oscGain.gain.setValueAtTime(0.0001, now);
+    oscGain.gain.exponentialRampToValueAtTime(vol * 0.9, now + 0.02);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+    osc.connect(oscGain).connect(ctx.destination);
+
+    // Noise burst at the tail — the "f"
+    const noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.12, ctx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.6;
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuf;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.0001, now + 0.18);
+    nGain.gain.exponentialRampToValueAtTime(vol * 0.35, now + 0.2);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+    noise.connect(nGain).connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.3);
+    noise.start(now + 0.18);
+    noise.stop(now + 0.32);
+    setTimeout(() => ctx.close().catch(() => {}), 500);
+  } catch {
+    // ignore
+  }
+}
 
 function stopSpeaking() {
   ttsAbort?.abort();
@@ -93,6 +149,7 @@ function speakBrowser(text: string) {
   u.lang = preferred?.lang ?? "en-US";
   u.rate = 1;
   u.pitch = 1.05;
+  u.volume = ttsVolume;
   synth.speak(u);
 }
 
@@ -127,6 +184,7 @@ async function speakOne(text: string) {
   if (ac.signal.aborted) return;
   const url = URL.createObjectURL(blob);
   const audio = new Audio(url);
+  audio.volume = ttsVolume;
   ttsAudio = audio;
   await new Promise<void>((resolve) => {
     audio.onended = () => {
@@ -188,6 +246,23 @@ function Index() {
 
   const [sharing, setSharing] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
+  const [volume, setVolume] = useState(5); // 0..10, old-Roblox style
+
+  useEffect(() => {
+    setTtsVolume(volume / 10);
+  }, [volume]);
+
+  const bumpVolume = useCallback(
+    (delta: number) => {
+      setVolume((prev) => {
+        const next = Math.max(0, Math.min(10, prev + delta));
+        // Preview at the new level, like old Roblox
+        playOof(next / 10);
+        return next;
+      });
+    },
+    [],
+  );
   const [autoScan, setAutoScan] = useState(true);
   const [scanInterval, setScanInterval] = useState(8);
   const [solving, setSolving] = useState(false);
@@ -478,8 +553,51 @@ function Index() {
             </div>
           </div>
           <div className="flex items-center gap-4">
+            {/* Old-Roblox style volume: [-] [ bars 0..10 ] [+], plays "oof" on change */}
+            <div
+              className="flex items-center gap-1 rounded-md border bg-card px-1.5 py-1 shadow-sm select-none"
+              aria-label="Volume"
+              title={`Volume ${volume}/10`}
+            >
+              <button
+                type="button"
+                onClick={() => bumpVolume(-1)}
+                disabled={volume <= 0}
+                className="size-6 grid place-items-center rounded border bg-background text-sm font-bold leading-none hover:bg-muted disabled:opacity-40"
+                aria-label="Decrease volume"
+              >
+                −
+              </button>
+              <div className="flex items-end gap-[2px] h-5 px-1" aria-hidden>
+                {Array.from({ length: 10 }).map((_, i) => (
+                  <span
+                    key={i}
+                    className={`w-[3px] rounded-sm ${
+                      i < volume ? "bg-primary" : "bg-muted"
+                    }`}
+                    style={{ height: `${25 + i * 7}%` }}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => bumpVolume(1)}
+                disabled={volume >= 10}
+                className="size-6 grid place-items-center rounded border bg-background text-sm font-bold leading-none hover:bg-muted disabled:opacity-40"
+                aria-label="Increase volume"
+              >
+                +
+              </button>
+              <span className="ml-1 text-xs tabular-nums text-muted-foreground w-4 text-right">
+                {volume}
+              </span>
+            </div>
             <div className="flex items-center gap-2">
-              {voiceOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+              {voiceOn && volume > 0 ? (
+                <Volume2 className="size-4" />
+              ) : (
+                <VolumeX className="size-4" />
+              )}
               <Label htmlFor="voice" className="text-sm">Voice</Label>
               <Switch
                 id="voice"
