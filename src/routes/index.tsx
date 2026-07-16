@@ -553,8 +553,51 @@ function Index() {
             </div>
           </div>
           <div className="flex items-center gap-4">
+            {/* Old-Roblox style volume: [-] [ bars 0..10 ] [+], plays "oof" on change */}
+            <div
+              className="flex items-center gap-1 rounded-md border bg-card px-1.5 py-1 shadow-sm select-none"
+              aria-label="Volume"
+              title={`Volume ${volume}/10`}
+            >
+              <button
+                type="button"
+                onClick={() => bumpVolume(-1)}
+                disabled={volume <= 0}
+                className="size-6 grid place-items-center rounded border bg-background text-sm font-bold leading-none hover:bg-muted disabled:opacity-40"
+                aria-label="Decrease volume"
+              >
+                −
+              </button>
+              <div className="flex items-end gap-[2px] h-5 px-1" aria-hidden>
+                {Array.from({ length: 10 }).map((_, i) => (
+                  <span
+                    key={i}
+                    className={`w-[3px] rounded-sm ${
+                      i < volume ? "bg-primary" : "bg-muted"
+                    }`}
+                    style={{ height: `${25 + i * 7}%` }}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => bumpVolume(1)}
+                disabled={volume >= 10}
+                className="size-6 grid place-items-center rounded border bg-background text-sm font-bold leading-none hover:bg-muted disabled:opacity-40"
+                aria-label="Increase volume"
+              >
+                +
+              </button>
+              <span className="ml-1 text-xs tabular-nums text-muted-foreground w-4 text-right">
+                {volume}
+              </span>
+            </div>
             <div className="flex items-center gap-2">
-              {voiceOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}
+              {voiceOn && volume > 0 ? (
+                <Volume2 className="size-4" />
+              ) : (
+                <VolumeX className="size-4" />
+              )}
               <Label htmlFor="voice" className="text-sm">Voice</Label>
               <Switch
                 id="voice"
