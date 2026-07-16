@@ -149,6 +149,7 @@ function speakBrowser(text: string) {
   u.lang = preferred?.lang ?? "en-US";
   u.rate = 1;
   u.pitch = 1.05;
+  u.volume = ttsVolume;
   synth.speak(u);
 }
 
