@@ -184,6 +184,7 @@ async function speakOne(text: string) {
   if (ac.signal.aborted) return;
   const url = URL.createObjectURL(blob);
   const audio = new Audio(url);
+  audio.volume = ttsVolume;
   ttsAudio = audio;
   await new Promise<void>((resolve) => {
     audio.onended = () => {
