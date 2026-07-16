@@ -246,6 +246,23 @@ function Index() {
 
   const [sharing, setSharing] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
+  const [volume, setVolume] = useState(5); // 0..10, old-Roblox style
+
+  useEffect(() => {
+    setTtsVolume(volume / 10);
+  }, [volume]);
+
+  const bumpVolume = useCallback(
+    (delta: number) => {
+      setVolume((prev) => {
+        const next = Math.max(0, Math.min(10, prev + delta));
+        // Preview at the new level, like old Roblox
+        playOof(next / 10);
+        return next;
+      });
+    },
+    [],
+  );
   const [autoScan, setAutoScan] = useState(true);
   const [scanInterval, setScanInterval] = useState(8);
   const [solving, setSolving] = useState(false);
