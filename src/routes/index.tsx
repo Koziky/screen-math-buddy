@@ -66,6 +66,62 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
 let ttsAudio: HTMLAudioElement | null = null;
 let ttsAbort: AbortController | null = null;
 let ttsQueue: Promise<void> = Promise.resolve();
+let ttsVolume = 0.5; // 0..1, controlled by the old-Roblox volume buttons
+
+export function setTtsVolume(v: number) {
+  ttsVolume = Math.max(0, Math.min(1, v));
+  if (ttsAudio) ttsAudio.volume = ttsVolume;
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    // browser fallback: adjust any in-flight utterances next time speak is called
+  }
+}
+
+// Play a short "oof"-style sound effect (old Roblox style) at the current volume.
+// Synthesized with Web Audio so it works offline with no asset dependency.
+export function playOof(volume?: number) {
+  if (typeof window === "undefined") return;
+  const vol = volume ?? ttsVolume;
+  if (vol <= 0) return;
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+
+    // Body: quick descending sine — the "ooo" vowel
+    const osc = ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(360, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.22);
+    const oscGain = ctx.createGain();
+    oscGain.gain.setValueAtTime(0.0001, now);
+    oscGain.gain.exponentialRampToValueAtTime(vol * 0.9, now + 0.02);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+    osc.connect(oscGain).connect(ctx.destination);
+
+    // Noise burst at the tail — the "f"
+    const noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.12, ctx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.6;
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuf;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.0001, now + 0.18);
+    nGain.gain.exponentialRampToValueAtTime(vol * 0.35, now + 0.2);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+    noise.connect(nGain).connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.3);
+    noise.start(now + 0.18);
+    noise.stop(now + 0.32);
+    setTimeout(() => ctx.close().catch(() => {}), 500);
+  } catch {
+    // ignore
+  }
+}
 
 function stopSpeaking() {
   ttsAbort?.abort();
